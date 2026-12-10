@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Me when no mainline driver
- *
- * fine, I'll do it myself
+ * Touchscreen works woohoo!
  */
 /dts-v1/;
 
@@ -32,7 +30,6 @@
 		ranges;
 		stdout-path = "serial0:921600n1";
 		bootargs = "console=tty0 fbcon=map:0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
-		/* much needed for video output, disable if not needed */
 		framebuffer@7d8b0000 {
 			compatible = "simple-framebuffer";
 			reg = <0 0x7d8b0000 0 0x2250000>;
@@ -89,20 +86,26 @@
 		regulator-boot-on;
 	};
 
-	/* overlay thing for lk */
+	touch_2v8: touch-2v8-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		vin-supply = <&mt6358_vldo28_reg>;
+		gpio = <&pio 79 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_2v8_pins>;
+	};
+
 	stock_overlay_stubs {
-		odm: odm { };
-		touch: touch { };
 		accdet: accdet { };
-		audgpio: audgpio { };
-		consys: consys { };
-		irtx_pwm: irtx_pwm { };
-		mt6370_pmu: mt6370_pmu { };
-		mt6370_typec: mt6370_typec { };
-		usb_c_pinctrl: usb_c_pinctrl { };
-		charger: charger { };
-		mtkfb: mtkfb { };
 		als: als { };
+		audgpio: audgpio { };
+		charger: charger { };
+		consys: consys { };
 		cust_accel_bmi160: cust_accel_bmi160 { };
 		cust_accel_mir3da: cust_accel_mir3da { };
 		cust_alsps_ltr559: cust_alsps_ltr559 { };
@@ -121,6 +124,7 @@
 		gyro: gyro { };
 		hall_1: hall_1 { };
 		hall_2: hall_2 { };
+		irtx_pwm: irtx_pwm { };
 		kd_camera_hw1: kd_camera_hw1 { };
 		keypad: keypad { };
 		lcm_mode: lcm_mode { };
@@ -132,6 +136,8 @@
 		mrdump_ext_rst: mrdump_ext_rst { };
 		msdc1_ins: msdc1_ins { };
 		mse: mse { };
+		mt6370_pmu: mt6370_pmu { };
+		mt6370_typec: mt6370_typec { };
 		mt_pmic_vcama1_ldo_reg: mt_pmic_vcama1_ldo_reg { };
 		mt_pmic_vcama2_ldo_reg: mt_pmic_vcama2_ldo_reg { };
 		mt_pmic_vcamd_ldo_reg: mt_pmic_vcamd_ldo_reg { };
@@ -139,12 +145,15 @@
 		mt_pmic_vldo28_ldo_reg: mt_pmic_vldo28_ldo_reg { };
 		mt_pmic_vsim1_ldo_reg: mt_pmic_vsim1_ldo_reg { };
 		mt_pmic_vsim2_ldo_reg: mt_pmic_vsim2_ldo_reg { };
+		mtkfb: mtkfb { };
 		nfc: nfc { };
+		odm: odm { };
 		pmic_clock_buffer_ctrl: pmic_clock_buffer_ctrl { };
 		rt9465_slave_chr: rt9465_slave_chr { };
 		smart_pa: smart_pa { };
 		subpmic_pmu_eint: subpmic_pmu_eint { };
 		tcpc_pd: tcpc_pd { };
+		touch: touch { };
 	};
 
 	emi@10219000 {
@@ -155,6 +164,10 @@
 		      <0 0x10235000 0 0x1000>;
 	};
 
+	/*
+	 * this is the reason why DTC_FLAGS=-@ needs to be added
+	 * or else LK will not load Linux
+	 */
 	scp@10500000 {
 		compatible = "mediatek,scp";
 		reg = <0 0x10500000 0 0x80000>,
@@ -232,7 +245,10 @@
 	domain-supply = <&mt6358_vsram_gpu_reg>;
 };
 
-/* Touchscreen thing, to be changed*/
+/*
+ * Elan touchscreen thingy, had to edit tit's driver to get this working
+ * there's probablt a more mainline fix but
+ */
 &i2c0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c0_pins>;
@@ -241,18 +257,24 @@
 	status = "okay";
 	#address-cells = <1>;
 	#size-cells = <0>;
-	
-	touchscreen@10 {
-		compatible = "placeholder,bison-touch";		/* checkpoint */
+
+	cap_touch_elan@10 {
 		reg = <0x10>;
-		interrupts-extended = <&pio 1 IRQ_TYPE_EDGE_FALLING>;
+		status = "disabled";
+	};
+
+	touchscreen@10 {
+		compatible = "elan,ektd6720";
+		reg = <0x10>;
+		interrupt-parent = <&pio>;
+		interrupts = <1 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&pio 2 GPIO_ACTIVE_LOW>;
-		vdd-supply = <&mt6358_vldo28_reg>;
-		touchscreen-size-x = <1080>;
-		touchscreen-size-y = <2340>;
+		vcc33-supply = <&touch_2v8>;
+		vccio-supply = <&mt6358_vio18_reg>;
+		touchscreen-size-x = <1166>;
+		touchscreen-size-y = <2518>;  /* based on maximum recorded range, should probably change this */
 		pinctrl-names = "default";
 		pinctrl-0 = <&touchscreen_pins>;
-		status = "disabled";
 	};
 };
 
@@ -529,8 +551,8 @@
 			lanes-per-direction = <1>;
 			mediatek,ufs-disable-mcq;
 			mediatek,ufs-disable-ah8;
-			rpm-level = <0>;
-			spm-level = <0>;
+			rpm-level = <0>;		/* this changes nothing */
+			spm-level = <0>;		/* this also changes nothing */
 			status = "okay";
 		};
 	};
@@ -599,8 +621,11 @@
 			bias-disable;
 		};
 
-		pins-rst {
-			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>;
+	};
+
+	touch_2v8_pins: touch-2v8-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO79__FUNC_GPIO79>;
 			output-high;
 		};
 	};

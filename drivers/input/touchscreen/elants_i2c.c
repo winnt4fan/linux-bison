@@ -116,7 +116,7 @@
 #define ELAN_CALI_TIMEOUT_MSEC	12000
 
 #define ELAN_POWERON_DELAY_USEC	5000
-#define ELAN_RESET_DELAY_MSEC	20
+#define ELAN_RESET_DELAY_MSEC	300
 
 /* FW boot code version */
 #define BC_VER_H_BYTE_FOR_EKTH3900x1_I2C        0x72
@@ -134,6 +134,7 @@
 enum elants_chip_id {
 	EKTH3500,
 	EKTF3624,
+	EKTD6720,
 };
 
 enum elants_state {
@@ -660,6 +661,7 @@ static int elants_i2c_initialize(struct elants_data *ts)
 
 	switch (ts->chip_id) {
 	case EKTH3500:
+	case EKTD6720:
 		if (!error)
 			error = elants_i2c_query_ts_info_ekth(ts);
 		break;
@@ -1023,6 +1025,32 @@ static void elants_i2c_mt_event(struct elants_data *ts, u8 *buf,
 	input_sync(input);
 }
 
+/*
+ * eKTD6720 TDDI: short touch report.  buf[0] = 0x62, buf[2] = number of
+ * fingers, then 3 bytes per finger starting at buf[3]:
+ * [x_hi << 4 | y_hi] [x_lo] [y_lo].  No checksum, pressure or width.
+ */
+static void elants_i2c_ektd_event(struct elants_data *ts, const u8 *buf)
+{
+	struct input_dev *input = ts->input;
+	unsigned int n_fingers = min_t(unsigned int, buf[FW_HDR_LENGTH],
+				       MAX_CONTACT_NUM);
+	unsigned int i;
+
+	for (i = 0; i < n_fingers; i++) {
+		const u8 *pos = &buf[HEADER_SIZE - 1 + i * 3];
+		unsigned int x = ((pos[0] & 0xf0) << 4) | pos[1];
+		unsigned int y = ((pos[0] & 0x0f) << 8) | pos[2];
+
+		input_mt_slot(input, i);
+		input_mt_report_slot_state(input, MT_TOOL_FINGER, true);
+		touchscreen_report_pos(input, &ts->prop, x, y, true);
+	}
+
+	input_mt_sync_frame(input);
+	input_sync(input);
+}
+
 static u8 elants_i2c_calculate_checksum(u8 *buf)
 {
 	u8 checksum = 0;
@@ -1106,6 +1134,11 @@ static irqreturn_t elants_i2c_irq(int irq, void *_dev)
 			break;
 
 		case QUEUE_HEADER_SINGLE:
+			if (ts->chip_id == EKTD6720) {
+				elants_i2c_ektd_event(ts, ts->buf);
+				break;
+			}
+
 			elants_i2c_event(ts, &ts->buf[HEADER_SIZE],
 					 ts->buf[FW_HDR_LENGTH]);
 			break;
@@ -1634,6 +1667,7 @@ MODULE_DEVICE_TABLE(acpi, elants_acpi_id);
 static const struct of_device_id elants_of_match[] = {
 	{ .compatible = "elan,ekth3500", .data = (void *)EKTH3500 },
 	{ .compatible = "elan,ektf3624", .data = (void *)EKTF3624 },
+	{ .compatible = "elan,ektd6720", .data = (void *)EKTD6720 },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, elants_of_match);
