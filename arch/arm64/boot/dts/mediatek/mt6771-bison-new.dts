@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Touchscreen works woohoo!
+ * Me when no mainline driver
+ *
+ * fine, I'll do it myself
  */
 /dts-v1/;
 
@@ -30,6 +32,7 @@
 		ranges;
 		stdout-path = "serial0:921600n1";
 		bootargs = "console=tty0 fbcon=map:0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
+		/* much needed for video output, disable if not needed */
 		framebuffer@7d8b0000 {
 			compatible = "simple-framebuffer";
 			reg = <0 0x7d8b0000 0 0x2250000>;
@@ -86,6 +89,7 @@
 		regulator-boot-on;
 	};
 
+	/* touch 2.8V enable, GPIO79, fed from vldo28 */
 	touch_2v8: touch-2v8-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "touch-2v8";
@@ -95,11 +99,16 @@
 		gpio = <&pio 79 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-boot-on;
+		/* chip must be powered before elants_i2c probes, the driver checks the address first */
 		regulator-always-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_2v8_pins>;
 	};
 
+	/*
+	 * Empty stubs for the 53 labels the stock dtbo's /__fixups__ references.
+	 * LK's libufdt refuses to apply the overlay if any is missing.
+	 */
 	stock_overlay_stubs {
 		accdet: accdet { };
 		als: als { };
@@ -156,6 +165,7 @@
 		touch: touch { };
 	};
 
+	/* LK looks this node up and fills in the EMI info */
 	emi@10219000 {
 		compatible = "mediatek,emi";
 		reg = <0 0x10219000 0 0x1000>,
@@ -165,8 +175,11 @@
 	};
 
 	/*
-	 * this is the reason why DTC_FLAGS=-@ needs to be added
-	 * or else LK will not load Linux
+	 * The stock dtbo overlay (target-path "/") adds gpio@10005000
+	 * (gpio_init_default, read by LK) and merges into scp@10500000
+	 * (LK sets status = "okay").  Build with DTC_FLAGS=-@ (LK needs /__symbols__).
+	 * scp@10500000 must exist
+	 * here so LK can find it.
 	 */
 	scp@10500000 {
 		compatible = "mediatek,scp";
@@ -246,8 +259,15 @@
 };
 
 /*
- * Elan touchscreen thingy, had to edit tit's driver to get this working
- * there's probablt a more mainline fix but
+ * Touchscreen: Elan TDDI (LCM "ektd6720_dsi_fhdplus_wcl", LK reads the
+ * Elan chip info over I2C), address 0x10 on i2c0 (400 kHz).
+ * Stock: INT = GPIO1 (falling edge), RST = GPIO2, 2.8V enable = GPIO79,
+ * supply = vldo28.  GPIO75 is a second "rst_b" line in stock, unknown use.
+ * Protocol: Elan vendor protocol, NOT HID (register 0x0001 returns the chip ID
+ * block 67 10 19 be 43, same bytes as LK's "elan info" line).  The touch
+ * report is a short 0x62 packet that stock elants_i2c cannot parse, so this
+ * needs elants_i2c-ektd6720.patch: new compatible, short report decoder and
+ * ELAN_RESET_DELAY_MSEC raised from 20 to 300.
  */
 &i2c0 {
 	pinctrl-names = "default";
@@ -258,6 +278,12 @@
 	#address-cells = <1>;
 	#size-cells = <0>;
 
+	/*
+	 * The stock dtbo overlay adds vendor placeholder nodes under i2c0
+	 * (cap_touch_elan@10, ...).  cap_touch_elan@10 sits on the same address
+	 * as the real touchscreen below and would claim it first, so keep it
+	 * disabled.  LK merges by node name and never sets status on it.
+	 */
 	cap_touch_elan@10 {
 		reg = <0x10>;
 		status = "disabled";
@@ -272,7 +298,7 @@
 		vcc33-supply = <&touch_2v8>;
 		vccio-supply = <&mt6358_vio18_reg>;
 		touchscreen-size-x = <1166>;
-		touchscreen-size-y = <2518>;  /* based on maximum recorded range, should probably change this */
+		touchscreen-size-y = <2518>;  /* raw range seen: X 81..1165, Y 34..2517; refine with real corners */
 		pinctrl-names = "default";
 		pinctrl-0 = <&touchscreen_pins>;
 	};
@@ -334,7 +360,18 @@
 			compatible = "mediatek,mt6370-charger";
 			interrupts = <68>, <48>, <6>;
 			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
-			io-channels = <&mt6370_adc MT6370_CHAN_IBUS>;
+			io-channels = <&mt6370_adc MT6370_CHAN_VBUSDIV5>,
+				      <&mt6370_adc MT6370_CHAN_VBUSDIV2>,
+				      <&mt6370_adc MT6370_CHAN_VSYS>,
+				      <&mt6370_adc MT6370_CHAN_VBAT>,
+				      <&mt6370_adc MT6370_CHAN_TS_BAT>,
+				      <&mt6370_adc MT6370_CHAN_IBUS>,
+				      <&mt6370_adc MT6370_CHAN_IBAT>,
+				      <&mt6370_adc MT6370_CHAN_CHG_VDDP>,
+				      <&mt6370_adc MT6370_CHAN_TEMP_JC>;
+			io-channel-names = "vbusdiv5", "vbusdiv2", "vsys", "vbat",
+					   "ts_bat", "ibus", "ibat", "chg_vddp",
+					   "temp_jc";
 
 			mt6370_otg_vbus: usb-otg-vbus-regulator {
 				regulator-name = "mt6370-usb-otg-vbus";
@@ -407,6 +444,12 @@
 		tcpc {
 			compatible = "mediatek,mt6370-tcpc";
 			interrupts-extended = <&pio 41 IRQ_TYPE_LEVEL_LOW>;
+			/*
+			 * tcpci_mt6370 looks up "vbus" on this node (its set_vbus
+			 * hook is only installed if that succeeds). Without it TCPM
+			 * logs "vbus:=1" but nothing turns the OTG boost on.
+			 */
+			vbus-supply = <&mt6370_otg_vbus>;
 
 			connector {
 				compatible = "usb-c-connector";
@@ -599,7 +642,39 @@
 	status = "okay";
 };
 
+&u2port0 {
+	mediatek,force-vbus;
+};
+
 &pio {
+	/*
+	 * USB-C switch / redriver control pins (stock: usb_c_pinctrl,
+	 * usb_switch-data).  Values are the ones bison-usb-sw.c found to work
+	 * for gadget mode: sel=1, c1=1, c2=0.  Stock defaults were
+	 * c1 = hi-z, c2 = high, and sel follows cable orientation, which is
+	 * only meaningful for USB3 (disabled here by u3p-dis-msk).
+	 */
+	usb-sw-sel-hog {
+		gpio-hog;
+		gpios = <177 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "usb-sw-sel";
+	};
+
+	usb-redrv-c1-hog {
+		gpio-hog;
+		gpios = <18 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "usb-redrv-c1";
+	};
+
+	usb-redrv-c2-hog {
+		gpio-hog;
+		gpios = <17 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "usb-redrv-c2";
+	};
+
 	i2c0_pins: i2c0-pins {
 		pins-i2c {
 			pinmux = <PINMUX_GPIO83__FUNC_SCL0>,
@@ -621,6 +696,11 @@
 			bias-disable;
 		};
 
+		/*
+		 * GPIO2 (RST) is not configured here: this pinctrl driver only
+		 * accepts pinmux nodes, and a pinmux makes the driver's reset-gpio
+		 * request fail with -EBUSY.  The driver pulses reset itself.
+		 */
 	};
 
 	touch_2v8_pins: touch-2v8-pins {

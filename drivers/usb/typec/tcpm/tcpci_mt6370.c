@@ -23,6 +23,9 @@
 #define MT6370_VENDOR_ID	0x29CF
 #define MT6370_TCPC_DID_A	0x2170
 
+#define MT6370_TCPC_FAULT_STATUS_MASK	0x15
+#define MT6370_TCPC_FAULT_STATUS	0x1f
+
 struct mt6370_priv {
 	struct device *dev;
 	struct regulator *vbus;
@@ -60,10 +63,21 @@ static int mt6370_tcpc_init(struct tcpci *tcpci, struct tcpci_data *data)
 	if (ret)
 		return ret;
 
-	if (did == MT6370_TCPC_DID_A)
-		return regmap_write(data->regmap, TCPC_FAULT_CTRL, 0x80);
+	if (did == MT6370_TCPC_DID_A) {
+		ret = regmap_write(data->regmap, TCPC_FAULT_CTRL, 0x80);
+		if (ret)
+			return ret;
+	}
 
-	return 0;
+	/*
+	 * tcpci never handles ALERT.FAULT, so a latched fault holds the
+	 * level-low INT_N forever. Mask faults and clear what is latched.
+	 */
+	ret = regmap_write(data->regmap, MT6370_TCPC_FAULT_STATUS_MASK, 0);
+	if (ret)
+		return ret;
+
+	return regmap_write(data->regmap, MT6370_TCPC_FAULT_STATUS, 0xff);
 }
 
 static int mt6370_tcpc_set_vconn(struct tcpci *tcpci, struct tcpci_data *data,
@@ -97,8 +111,17 @@ static int mt6370_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *data,
 static irqreturn_t mt6370_irq_handler(int irq, void *dev_id)
 {
 	struct mt6370_priv *priv = dev_id;
+	struct regmap *regmap = priv->tcpci_data.regmap;
+	unsigned int fault = 0;
+	irqreturn_t ret;
 
-	return tcpci_irq(priv->tcpci);
+	/* Ack a latched fault so the alert line releases */
+	regmap_read(regmap, MT6370_TCPC_FAULT_STATUS, &fault);
+	if (fault)
+		regmap_write(regmap, MT6370_TCPC_FAULT_STATUS, fault);
+
+	ret = tcpci_irq(priv->tcpci);
+	return fault ? IRQ_HANDLED : ret;
 }
 
 static int mt6370_check_vendor_info(struct mt6370_priv *priv)
